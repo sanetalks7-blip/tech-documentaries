@@ -1,0 +1,7 @@
+Pillow
+yt-dlp
+onnxruntime
+opencv-python-headless
+numpy
+# optional: website screenshots from the Wayback Machine
+# playwright   (then run: python3 -m playwright install chromium)

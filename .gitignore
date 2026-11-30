@@ -1,0 +1,24 @@
+# secrets: never commit
+.env
+.env.*
+tools/.env*
+!tools/env.example
+
+# media, voiceovers and scripts stay on this Mac (large, and many are unlicensed)
+media-library/*
+!media-library/.keep
+videos/*
+!videos/.keep
+!videos/my-first-video/
+videos/my-first-video/*
+!videos/my-first-video/edit-plan.json
+!videos/my-first-video/creative-plan.md
+
+# downloaded or rebuilt
+tools/models/
+template/node_modules/
+template/public/
+template/.public/
+__pycache__/
+*.pyc
+.DS_Store
