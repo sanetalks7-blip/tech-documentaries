@@ -22,3 +22,5 @@ template/.public/
 __pycache__/
 *.pyc
 .DS_Store
+template/.bundle/
+template/.thumbpub/

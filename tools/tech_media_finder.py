@@ -7,7 +7,9 @@ checks licences, builds contact sheets for Claude to choose from, then downloads
 the chosen media and writes source + credit logs.
 
 Sources (safest first):
-  images   : Wikimedia Commons (licence-checked)  ->  Pexels photos  ->  Serper (Google Images)
+  images   : Openverse (Wikimedia Commons + Flickr CC, licence-checked, no key) -> NASA (public domain)
+             -> Pexels photos -> Serper (Google Images). Direct Commons search only if COMMONS_DIRECT=1
+             (Commons search is blocked on this network; Openverse reaches the same files).
   footage  : Pexels videos -> Pixabay videos -> Internet Archive (PD/CC only) -> YouTube (Serper + yt-dlp)
   website  : Wayback Machine snapshot -> screenshot (needs Playwright, optional)
   ai_scene : prompt is written to ai-prompts.md (generated later by the AI image step)
@@ -18,7 +20,8 @@ Commands
   python3 tech_media_finder.py preview  <project> <beat_id> <candidate e.g. a2>     (long archive/YouTube videos)
   python3 tech_media_finder.py pick     <project>                                   (reads picks.json)
   python3 tech_media_finder.py credits  <project>                                   (writes credits.txt)
-  python3 tech_media_finder.py library-search "<words>"
+  python3 tech_media_finder.py library-search "<words>"                          (same as library.py search)
+  python3 tech_media_finder.py images "<query>" <out_folder>                      quick licensed-photo sheet (Openverse + NASA)
 
 Project files
   shotlist.json  (input)       picks.json (Claude's choices)
@@ -242,6 +245,45 @@ def wikimedia_images(query, n=20):
     return out
 
 
+def openverse_images(query, n=20):
+    """Openverse: Wikimedia Commons, Flickr and museum images with commercial + modification rights. No key."""
+    q = urllib.parse.urlencode({"q": query, "page_size": n, "license_type": "commercial,modification",
+                                "mature": "false"})
+    r = http("https://api.openverse.org/v1/images/?" + q, tries=2)
+    out = []
+    for it in r.get("results", []):
+        lic = f"{'CC ' if it.get('license') not in ('pdm', 'cc0') else ''}{(it.get('license') or '').upper()} {it.get('license_version') or ''}".strip()
+        lic = {"PDM": "Public domain", "CC0 1.0": "CC0"}.get(lic, lic)
+        if BAD_LICENCE.search(it.get("license") or "") or not it.get("url"):
+            continue
+        out.append({"source": "wikimedia" if it.get("source") == "wikimedia" else "openverse",
+                    "title": it.get("title") or query, "width": it.get("width") or 0, "height": it.get("height") or 0,
+                    "url": it["url"], "page": it.get("foreign_landing_url") or "",
+                    "author": (it.get("creator") or "Unknown")[:120], "licence": lic,
+                    "licence_url": it.get("license_url", ""), "via": f"openverse/{it.get('source')}",
+                    "thumb": it.get("thumbnail") or it["url"],
+                    "credit_needed": it.get("license") not in ("pdm", "cc0")})
+    return out
+
+
+def nasa_images(query, n=15):
+    """NASA Image and Video Library: public domain (NASA logos and identifiable people still need care). No key."""
+    q = urllib.parse.urlencode({"q": query, "media_type": "image", "page_size": n})
+    r = http("https://images-api.nasa.gov/search?" + q, tries=2)
+    out = []
+    for it in r.get("collection", {}).get("items", [])[:n]:
+        d = (it.get("data") or [{}])[0]
+        thumb = next((l["href"] for l in it.get("links", []) if l.get("rel") == "preview"), "")
+        if not thumb:
+            continue
+        out.append({"source": "nasa", "title": f"{d.get('title', '')} ({(d.get('date_created') or '')[:4]})",
+                    "width": 0, "height": 0, "url": thumb.replace("~thumb", "~large"),
+                    "page": f"https://images.nasa.gov/details/{d.get('nasa_id', '')}",
+                    "author": d.get("photographer") or d.get("center") or "NASA",
+                    "licence": "Public domain (NASA)", "credit_needed": False})
+    return out
+
+
 def pexels_photos(query, n=15):
     key = env("PEXELS_API_KEY")
     if not key:
@@ -272,7 +314,7 @@ def serper_images(query, n=20):
 
 def score_image(it, beat):
     title = (it.get("title", "") + " " + it.get("page", "")).lower()
-    s = {"wikimedia": 6, "pexels": 3, "google": 0}.get(it["source"], 0)    # prefer clearly licensed
+    s = {"wikimedia": 6, "openverse": 5, "nasa": 5, "pexels": 3, "google": 0}.get(it["source"], 0)    # prefer clearly licensed
     for t in beat.get("must_include", []):
         s += 10 if t.lower() in title else -12
     s += 0.5 * len(set(words(beat.get("line", ""))) & set(words(title)))
@@ -491,6 +533,17 @@ def contact_sheet(tiles, out_path, title):
     sheet.save(out_path, quality=85)
 
 
+def fetch_preview(it):
+    """Small preview for a sheet: Openverse's thumbnail, or the original when its thumbnail service fails (often for Commons)."""
+    for u in dict.fromkeys([it.get("thumb"), it["url"]]):
+        if u:
+            try:
+                return fetch_image(u)
+            except Exception:
+                pass
+    raise OSError("no preview")
+
+
 def fetch_image(url):
     from PIL import Image
     data = http(url, as_json=False, headers={"Accept": "image/*,*/*"}, timeout=30, tries=2)
@@ -504,11 +557,14 @@ def fetch_image(url):
 def search_images(project, beat, cand_dir, sheets):
     pool, seen = [], set()
     for q in beat.get("queries", []):
-        for fn, lab in [(wikimedia_images, "wikimedia"), (pexels_photos, "pexels"), (serper_images, "google")]:
+        srcs = [(openverse_images, "openverse"), (nasa_images, "nasa"), (pexels_photos, "pexels"), (serper_images, "google")]
+        if env("COMMONS_DIRECT") == "1":
+            srcs.insert(0, (wikimedia_images, "wikimedia"))
+        for fn, lab in srcs:
             if lab == "pexels" and not beat.get("allow_stock_photos", True):
                 continue
             for it in safe(lambda: fn(q), lab):
-                if it["url"] in seen or it.get("width", 0) < SET["min_image_width"]:
+                if it["url"] in seen or (it.get("width") or 10 ** 5) < SET["min_image_width"]:
                     continue
                 seen.add(it["url"])
                 it["query"] = q
@@ -519,7 +575,7 @@ def search_images(project, beat, cand_dir, sheets):
         if len(kept) >= SET["images_per_beat"]:
             break
         try:
-            if it["source"] == "wikimedia":
+            if it["source"] == "wikimedia" and "via" not in it:
                 time.sleep(SET["wiki_pause"])
             img = fetch_image(it["url"])
         except Exception:
@@ -783,6 +839,16 @@ def cmd_credits(project):
             seen.add(k)
             lines.append(f"- \"{r['title']}\" by {r['author']}, {r['licence']} - {r['page']}")
         lines.append("")
+    ov = [r for r in rows if r["source"] == "openverse" and not re.match(r"(public domain|cc0)", r["licence"], re.I)]
+    if ov:
+        lines.append("Openly licensed images (via Openverse):")
+        for r in ov:
+            if r["page"] not in seen:
+                seen.add(r["page"])
+                lines.append(f"- \"{r['title']}\" by {r['author']}, {r['licence']} - {r['page']}")
+        lines.append("")
+    if any(r["source"] == "nasa" for r in rows):
+        lines += ["Images courtesy of NASA.", ""]
     arch = [r for r in rows if r["source"] == "archive"]
     if arch:
         lines.append("Archive footage courtesy of the Internet Archive:")
@@ -806,34 +872,51 @@ def cmd_credits(project):
 # ------------------------------------------------------------------ library
 
 def load_library():
-    f = LIBRARY_DIR / "index.json"
-    return json.loads(f.read_text()) if f.exists() else {}
+    import library
+    return library.load()
 
 
 def save_library(lib):
-    LIBRARY_DIR.mkdir(exist_ok=True)
-    (LIBRARY_DIR / "index.json").write_text(json.dumps(lib, indent=2))
+    import library
+    library.save(lib)
 
 
 def save_to_library(lib, path, c, beat):
-    LIBRARY_DIR.mkdir(exist_ok=True)
-    name = re.sub(r"[^a-z0-9]+", "_", c.get("title", "img").lower())[:50] + "_" + \
-        hashlib.md5((c.get("url") or str(path)).encode()).hexdigest()[:8] + ".jpg"
-    shutil.copy(path, LIBRARY_DIR / name)
-    lib[name] = {"tags": sorted(set(words(c.get("title", "") + " " + beat.get("line", "") + " " +
-                                          " ".join(beat.get("must_include", []))))),
-                 "title": c.get("title", ""), "source": c["source"], "licence": c.get("licence", ""),
-                 "author": c.get("author", ""), "page": c.get("page", "")}
+    import library
+    library.add(path, {"title": c.get("title", ""), "source": c["source"], "licence": c.get("licence", ""),
+                       "author": c.get("author", ""), "page": c.get("page", ""), "media_url": c.get("url", ""),
+                       "videos": [Path(path).resolve().parent.parent.name]},
+                f"{beat.get('line', '')} {' '.join(beat.get('must_include', []))}", lib)
 
 
 def cmd_library_search(text):
-    q = set(words(text))
-    hits = sorted(((len(q & set(m["tags"])), n, m) for n, m in load_library().items()
-                   if q & set(m["tags"])), reverse=True)[:15]
-    for ov, n, m in hits:
-        print(f"{ov}  {LIBRARY_DIR / n}  | {m['title'][:60]} | {m['licence']}")
-    if not hits:
-        print("No matches.")
+    import library
+    library.search(text)
+
+
+def cmd_images(query, out):
+    """Licensed photos only (Openverse + NASA) as one numbered sheet + images.json, for find_exact.py take."""
+    need_pil()
+    out = Path(out); out.mkdir(parents=True, exist_ok=True)
+    keep, tiles = [], []
+    for fn, lab in [(openverse_images, "openverse"), (nasa_images, "nasa")]:
+        for it in safe(lambda: fn(query), lab):
+            if len([k for k in keep if k["source"] in (lab, "wikimedia" if lab == "openverse" else lab)]) >= 10:
+                break
+            try:
+                img = fetch_preview(it)
+            except Exception:
+                continue
+            W, H = it.get("width") or img.width, it.get("height") or img.height
+            it.update(query=query); keep.append(it)
+            tiles.append((img, [f"{len(keep)} {it['source']} {W}x{H}", it["licence"][:40], it["title"][:58]]))
+            print(f"IMAGE {len(keep)} {it['source']:9} {W}x{H} | {it['licence'][:22]:22} | {it['title'][:60]} | {it['page'][:80]}")
+    (out / "images.json").write_text(json.dumps(keep, indent=1))
+    if tiles:
+        contact_sheet(tiles, out / "images.jpg", f"Licensed photos: {query}")
+        print("sheet:", out / "images.jpg", "| save one with: find_exact.py take <video> " + str(out / "images.json") + " <number> <name> <beat>")
+    else:
+        print("No licensed photos found.")
 
 
 # -------------------------------------------------------------------- check
@@ -854,7 +937,10 @@ def cmd_check():
         except ImportError:
             print(f"  {pipn:16s} MISSING -> python3 -m pip install --user {pipn.split()[0]}")
     print("Live tests:")
-    print("  wikimedia ", "OK" if safe(lambda: wikimedia_images("IBM PC", 3), "wikimedia") else "FAILED")
+    print("  openverse ", "OK" if safe(lambda: openverse_images("IBM PC", 3), "openverse") else "FAILED")
+    print("  nasa      ", "OK" if safe(lambda: nasa_images("apollo computer", 3), "nasa") else "FAILED")
+    if env("COMMONS_DIRECT") == "1":
+        print("  wikimedia ", "OK" if safe(lambda: wikimedia_images("IBM PC", 3), "wikimedia") else "FAILED")
     print("  archive   ", "OK" if safe(lambda: http("https://archive.org/advancedsearch.php?q=computer&rows=1&output=json"), "archive") else "FAILED")
     if env("PEXELS_API_KEY"):
         print("  pexels    ", "OK" if safe(lambda: pexels_videos("computer", 3), "pexels") else "FAILED")
@@ -882,6 +968,8 @@ def main():
         cmd_pick(a[1])
     elif c == "credits" and len(a) == 2:
         cmd_credits(a[1])
+    elif c == "images" and len(a) == 3:
+        cmd_images(a[1], a[2])
     elif c == "library-search" and len(a) == 2:
         cmd_library_search(a[1])
     else:

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Find the EXACT person, product, place or event before falling back on stock.
-  python3 find_exact.py probe  <out_folder> "query" ["query" ...]     Archive + YouTube list, Google Images sheet
+  python3 find_exact.py probe  <out_folder> "query" ["query" ...]     library + Archive + YouTube list; sheet of licensed photos
+                                                                     (Openverse/NASA, marked LIC) then Google Images
   python3 find_exact.py thumbs <archive_id> <out.jpg> [from_s to_s]   frame board of an Archive video (no download)
   python3 find_exact.py info   <archive_id>                           description, rights, files
   python3 find_exact.py take   <video_folder> <probe.json> <number> <image_name> <beat>    save + log one image"""
@@ -23,6 +24,16 @@ def board(rows, out, cols=5, w=380, h=260):
 def probe(out, queries):
     out = Path(out); out.mkdir(parents=True, exist_ok=True); rows, keep = [], []
     for q in queries:
+        import library
+        for sc, rel, x in library.find(q, n=5, strict=True):
+            print(f"LIBRARY [{q}] {rel} | {x.get('title', '')[:60]} | {x.get('licence', '')[:28]}{library.warn(x)}  -> library.py use")
+        n = 0
+        for it in m.safe(lambda: m.openverse_images(q, 12), "openverse") + m.safe(lambda: m.nasa_images(q, 6), "nasa"):
+            if n >= 4 or (it["width"] and it["width"] < 400): continue          # small ones still work with blurfill
+            try: im = m.fetch_preview(it)
+            except Exception: continue
+            n += 1; keep.append(dict(it, query=q)); rows.append((f"{len(keep)} LIC {it['source']} {it['width'] or im.width}x{it['height'] or im.height}", im))
+            print(f"IMAGE {len(keep)} [{q}] LICENSED {it['licence'][:20]} | {it['title'][:60]} | {it['page'][:90]}")
         for c in m.safe(lambda: m.archive_videos(q, 6, include_unlicensed=True), "archive"):
             print(f"ARCHIVE [{q}] {c['trust']:13} {c['year']} | {c['title'][:70]} | {c['page'].split('/')[-1]} | {c['licence'][:34]}")
         for c in m.safe(lambda: m.youtube_videos(q, 5), "youtube"):
@@ -70,8 +81,10 @@ def info(i):
 def take(folder, pj, n, name, beat):
     it = json.loads(Path(pj).read_text())[int(n) - 1]; d = Path(folder); (d / "images").mkdir(exist_ok=True)
     m.fetch_image(it["url"]).convert("RGB").save(d / "images" / f"{name}.jpg", quality=95)
-    m.append_source(d, {"file": f"images/{name}.jpg", "beat": beat, "kind": "image", "source": it["source"], "title": it["title"],
-                        "author": it["author"], "licence": it["licence"], "page": it["page"], "media_url": it["url"], "note": "licence unchecked"})
+    row = {"file": f"images/{name}.jpg", "beat": beat, "kind": "image", "source": it["source"], "title": it["title"], "author": it["author"],
+           "licence": it["licence"], "page": it["page"], "media_url": it["url"], "note": "" if it["source"] in ("wikimedia", "openverse", "nasa") else "licence unchecked"}
+    m.append_source(d, row)
+    import library; library.add(d / "images" / f"{name}.jpg", dict(row, videos=[d.name]), f"{beat} {it.get('query', '')}")
     print("saved", d / "images" / f"{name}.jpg", "|", it["title"][:70])
 
 
