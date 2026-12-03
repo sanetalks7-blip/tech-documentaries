@@ -110,11 +110,13 @@ def font(size, serif=True, italic=False):
 
 
 def render(out, focus=None, highlight=(), pins=(), route=None, style="dark", seconds=4.0,
-           start="world", title=None, fps=30, W=1920, H=1080):
+           start="world", title=None, fps=30, W=1920, H=1080, view=None):
     st = STYLES[style]
     world = load_world()
     aspect = W / H
-    if pins and not focus:
+    if view:
+        end_view = fit_view(tuple(view), aspect)
+    elif pins and not focus:
         xs, ys = [p[2] for p in pins], [p[1] for p in pins]
         end_view = fit_view((min(xs) - 3, min(ys) - 3, max(xs) + 3, max(ys) + 3), aspect, 0.35)
     else:
@@ -250,7 +252,7 @@ def main():
     ap.add_argument("--style", default="dark", choices=list(STYLES))
     ap.add_argument("--seconds", type=float, default=4.0)
     ap.add_argument("--start", default="world")
-    ap.add_argument("--title")
+    ap.add_argument("--title"); ap.add_argument("--view", help="lon0,lat0,lon1,lat1")
     a = ap.parse_args()
     pins = parse_pins(a.pins)
     route = None
@@ -262,7 +264,7 @@ def main():
     if not a.focus and not pins:
         sys.exit("Give --focus or --pins")
     render(a.out, a.focus, [h for h in a.highlight.split(",") if h.strip()], pins, route,
-           a.style, a.seconds, a.start, a.title)
+           a.style, a.seconds, a.start, a.title, view=[float(x) for x in a.view.split(",")] if a.view else None)
 
 
 if __name__ == "__main__":

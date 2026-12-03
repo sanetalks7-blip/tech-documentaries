@@ -1,9 +1,10 @@
 import React from "react";
-import {AbsoluteFill, Img, interpolate, random, staticFile, useCurrentFrame, useVideoConfig} from "remotion";
+import {AbsoluteFill, Img, interpolate, random, staticFile, useCurrentFrame} from "remotion";
 import {C, PLAYFAIR, SERIF} from "./theme";
+import {useDur} from "./dur";
 const cl = {extrapolateLeft: "clamp", extrapolateRight: "clamp"} as const;
 const useFade = (i = 10, o = 8) => {
-  const f = useCurrentFrame(), {durationInFrames: d} = useVideoConfig();
+  const f = useCurrentFrame(), {durationInFrames: d} = useDur();
   return Math.min(interpolate(f, [0, i], [0, 1], cl), interpolate(f, [d - o, d], [1, 0], cl));
 };
 export const T12: React.FC<{text: string}> = ({text}) => {

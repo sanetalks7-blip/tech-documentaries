@@ -1,7 +1,8 @@
 import React from "react";
-import {AbsoluteFill, Img, OffthreadVideo, interpolate, random, staticFile, useCurrentFrame, useVideoConfig} from "remotion";
+import {AbsoluteFill, Img, OffthreadVideo, interpolate, random, staticFile, useCurrentFrame} from "remotion";
 import {C, INTER, PLAYFAIR} from "./theme";
-export type Data = {image: string; label?: string; title?: string; sub?: string; grade?: string; w?: number; h?: number};
+import {useDur} from "./dur";
+export type Data = {image?: string; mode?: string; at?: number; at2?: number; x?: number; y?: number; w2?: number; label?: string; title?: string; sub?: string; grade?: string; w?: number; h?: number};
 const cl = {extrapolateLeft: "clamp", extrapolateRight: "clamp"} as const;
 
 export const Clip: React.FC<{src: string; zoom?: number; grade?: string; seed: string}> = ({src, zoom = 1.02, grade, seed}) => {
@@ -30,7 +31,7 @@ export const FeatureCard: React.FC<{slug: string; data: Data}> = ({slug, data}) 
 };
 
 export const Hero: React.FC<{slug: string; data: Data}> = ({slug, data}) => {
-  const f = useCurrentFrame(), {durationInFrames: d} = useVideoConfig();
+  const f = useCurrentFrame(), {durationInFrames: d} = useDur();
   const r = interpolate(f, [0, d], [-8, 6]), s = interpolate(f, [0, d], [1.02, 1.18]);
   const sweep = interpolate(f, [20, 95], [-60, 160], cl);
   return <AbsoluteFill style={{background: "radial-gradient(circle at 50% 45%, #6a5540 0%, #2a221b 55%, #120e0b 100%)", perspective: 1600, alignItems: "center", justifyContent: "center"}}>
